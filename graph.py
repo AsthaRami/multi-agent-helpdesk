@@ -47,6 +47,7 @@ class AgentState(TypedDict):
     action_result: Optional[Dict[str, Any]]
     action_type: Optional[str]
     llm_mode: str
+    session_index: Optional[Any]
     agent_trace: Annotated[List[Dict[str, Any]], operator.add]
 
 
@@ -102,7 +103,7 @@ def _chat_completion(
     return (completion.choices[0].message.content or "").strip()
 
 
-def _heuristic_intent(message: str) -> tuple[Intent, str]:
+def _heuristic_intent(message: str, has_session_docs: bool = False) -> tuple[Intent, str]:
     """Deterministic fallback classifier used only when GROQ_API_KEY is unset."""
     lower = message.lower()
 
@@ -125,6 +126,11 @@ def _heuristic_intent(message: str) -> tuple[Intent, str]:
         "circular",
         "rule",
         "tuition",
+        "pdf",
+        "uploaded",
+        "file",
+        "summarize",
+        "summary",
     )
 
     if any(term in lower for term in ticket_terms):
@@ -132,7 +138,9 @@ def _heuristic_intent(message: str) -> tuple[Intent, str]:
     if any(term in lower for term in calc_terms) and re.search(r"\d+", lower):
         return "timeline_calc", "Matched working-day calculation keywords with a numeric duration (local fallback)."
     if any(term in lower for term in policy_terms):
-        return "policy_query", "Matched institutional policy keywords (local fallback)."
+        return "policy_query", "Matched institutional policy / document keywords (local fallback)."
+    if has_session_docs and len(lower.split()) >= 4:
+        return "policy_query", "Active uploaded PDFs detected; routing question to document search (local fallback)."
     return "general", "No specialized tool keywords matched (local fallback)."
 
 
@@ -183,6 +191,8 @@ def router_node(state: AgentState) -> dict[str, Any]:
     """Classify the incoming message into one of four supported intents."""
     started = time.perf_counter()
     user_message = state["user_message"]
+    session_index = state.get("session_index")
+    has_session_docs = bool(session_index and session_index.get("chunks"))
     client = _get_groq_client()
 
     intent: Intent = "general"
@@ -190,16 +200,24 @@ def router_node(state: AgentState) -> dict[str, Any]:
     mode = "groq"
 
     if client is None:
-        intent, reason = _heuristic_intent(user_message)
+        intent, reason = _heuristic_intent(user_message, has_session_docs=has_session_docs)
         mode = "local_fallback"
     else:
+        uploaded_hint = ""
+        if has_session_docs:
+            doc_names = ", ".join(d.get("name", "") for d in (session_index.get("documents") or [])[:5])
+            uploaded_hint = (
+                f"\nNote: The user has uploaded PDF document(s) in this session ({doc_names}). "
+                'Route any question that could be answered from those PDFs to "policy_query".'
+            )
         system_prompt = (
             "You are the intent router for a Multi-Agent Policy Operations Assistant. "
             "Classify the user's message into EXACTLY ONE intent:\n"
-            '- "policy_query": questions about policies, refund timelines/documents, library rules, fines, exam notices, attendance, scholarships, circulars, or institutional rules.\n'
+            '- "policy_query": questions about policies, refund timelines/documents, library rules, fines, exam notices, attendance, scholarships, circulars, institutional rules, or uploaded PDF documents.\n'
             '- "ticket_draft": requests to draft, create, raise, open, or file a support ticket or escalation.\n'
             '- "timeline_calc": requests to calculate working/business days, deadlines, or target dates from a start date.\n'
-            '- "general": greetings, capabilities questions, or anything not requiring policy lookup, ticket drafting, or date calculation.\n\n'
+            '- "general": greetings, capabilities questions, or anything not requiring policy/document lookup, ticket drafting, or date calculation.\n'
+            f"{uploaded_hint}\n\n"
             'Respond ONLY with valid JSON: {"intent": "<one_of_four>", "reason": "<one concise sentence>"}'
         )
         try:
@@ -216,10 +234,10 @@ def router_node(state: AgentState) -> dict[str, Any]:
                 intent = candidate  # type: ignore[assignment]
                 reason = str(parsed.get("reason", "Classified by Groq router.")).strip()
             else:
-                intent, reason = _heuristic_intent(user_message)
+                intent, reason = _heuristic_intent(user_message, has_session_docs=has_session_docs)
                 reason = f"Fallback after unexpected router output: {reason}"
         except Exception as exc:
-            intent, reason = _heuristic_intent(user_message)
+            intent, reason = _heuristic_intent(user_message, has_session_docs=has_session_docs)
             reason = f"Groq router error ({type(exc).__name__}); used heuristic classification."
             mode = "local_fallback"
 
@@ -261,22 +279,24 @@ def policy_agent_node(state: AgentState) -> dict[str, Any]:
     """Call `lookup_policy()` and optionally polish the grounded response."""
     started = time.perf_counter()
     user_message = state["user_message"]
-    policy_result = lookup_policy(user_message)
+    policy_result = lookup_policy(user_message, session_index=state.get("session_index"))
 
     final_answer = policy_result["answer"]
     policy_source = str(policy_result.get("source", "mock-fallback"))
     mode = state.get("llm_mode", "local_fallback")
     client = _get_groq_client()
 
-    # Skip a second LLM pass when `hybrid-policy-rag` already generated a cited answer.
-    if policy_source == "hybrid-policy-rag":
+    # Skip a second LLM pass when a live RAG engine already generated a cited answer.
+    if policy_source in ("hybrid-policy-rag", "session-uploaded-pdf"):
         mode = "groq"
     elif client is not None and policy_result["grounded"]:
         system_prompt = (
             "You are a professional Policy Operations Assistant. Provide a complete, "
             "well-structured answer using ONLY the retrieved policy text below. Use clear "
             "headings and bullet points, and preserve every exact number, timeline, fine, "
-            "rule, and required document. Do not omit relevant details or invent facts."
+            "rule, and required document. Do NOT use raw HTML tags like `<br>` inside Markdown "
+            "tables; prefer structured Markdown headings + bullet points or concise comma-separated "
+            "text inside cells. Do not omit relevant details or invent facts."
         )
         user_prompt = (
             f"User Question:\n{user_message}\n\n"
@@ -526,7 +546,10 @@ def build_graph():
 POLICY_OPS_GRAPH = build_graph()
 
 
-def run_assistant(user_message: str) -> dict[str, Any]:
+def run_assistant(
+    user_message: str,
+    session_index: Optional[Any] = None,
+) -> dict[str, Any]:
     """Run one turn through the compiled multi-agent LangGraph workflow."""
     initial_state: AgentState = {
         "user_message": user_message.strip(),
@@ -537,6 +560,7 @@ def run_assistant(user_message: str) -> dict[str, Any]:
         "action_result": None,
         "action_type": None,
         "llm_mode": "groq" if get_groq_api_key() else "local_fallback",
+        "session_index": session_index,
         "agent_trace": [],
     }
     return POLICY_OPS_GRAPH.invoke(initial_state)

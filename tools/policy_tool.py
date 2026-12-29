@@ -240,8 +240,15 @@ def _score_policy(query_lower: str, keywords: tuple[str, ...]) -> int:
     return sum(1 for kw in keywords if kw in query_lower)
 
 
-def lookup_policy(query: str) -> dict[str, Any]:
-    """Retrieve a grounded policy answer using `hybrid-policy-rag` with mock fallback.
+def lookup_policy(
+    query: str,
+    session_index: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Retrieve a grounded policy answer using session PDFs, `hybrid-policy-rag`, or mock fallback.
+
+    When `session_index` is active (user uploaded PDFs in the current session),
+    it is searched first; if ungrounded there, the default `hybrid-policy-rag`
+    index is checked seamlessly as a combined fallback.
 
     Returns:
         dict with schema:
@@ -251,10 +258,39 @@ def lookup_policy(query: str) -> dict[str, Any]:
             "grounded": bool,
             "citations": list,
             "latency_sec": float,
-            "source": "hybrid-policy-rag" | "mock-fallback",
+            "source": "session-uploaded-pdf" | "hybrid-policy-rag" | "mock-fallback",
         }
     """
     cleaned_query = (query or "").strip()
+
+    if session_index and session_index.get("chunks"):
+        try:
+            from tools.session_rag import query_session_rag
+
+            session_result = query_session_rag(cleaned_query, session_index, top_k=6)
+            if session_result.get("grounded"):
+                return session_result
+
+            # Check default KB if the uploaded PDFs did not contain the answer.
+            default_result = _try_query_hybrid_rag(cleaned_query, top_k=4, use_rerank=False)
+            if default_result is not None and default_result.get("grounded"):
+                return default_result
+
+            return session_result
+        except Exception as exc:
+            # If live session querying fails (e.g., missing API key), fall through cleanly
+            # or report clearly when no default index is available.
+            default_result = _try_query_hybrid_rag(cleaned_query, top_k=4, use_rerank=False)
+            if default_result is not None:
+                return default_result
+            return {
+                "query": cleaned_query,
+                "answer": f"Could not query the uploaded PDF index: {type(exc).__name__}: {exc}",
+                "grounded": False,
+                "citations": [],
+                "latency_sec": 0.0,
+                "source": "session-uploaded-pdf",
+            }
 
     live_result = _try_query_hybrid_rag(cleaned_query, top_k=4, use_rerank=False)
     if live_result is not None:
