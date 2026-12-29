@@ -321,7 +321,9 @@ def _apply_theme(theme_name: str) -> dict[str, str]:
             fill: currentColor !important;
             color: inherit !important;
         }}
-        .stButton > button {{
+        .stButton button,
+        [data-testid="stBaseButton-secondary"],
+        [data-testid="stTooltipHoverTarget"] button {{
             background-color: {t["surface"]} !important;
             color: {t["text_body"]} !important;
             border: 1px solid {t["border"]} !important;
@@ -330,11 +332,34 @@ def _apply_theme(theme_name: str) -> dict[str, str]:
             font-weight: 500 !important;
             text-align: left !important;
             padding: 0.56rem 0.85rem !important;
+            box-shadow: none !important;
         }}
-        .stButton > button:hover {{
+        .stButton button *,
+        [data-testid="stBaseButton-secondary"] *,
+        [data-testid="stTooltipHoverTarget"] button * {{
+            color: {t["text_body"]} !important;
+        }}
+        .stButton button:hover,
+        [data-testid="stBaseButton-secondary"]:hover,
+        [data-testid="stTooltipHoverTarget"] button:hover {{
             border-color: {t["accent"]} !important;
             background-color: {t["accent_soft"]} !important;
             color: {t["accent_text"]} !important;
+        }}
+        .stButton button:hover *,
+        [data-testid="stBaseButton-secondary"]:hover *,
+        [data-testid="stTooltipHoverTarget"] button:hover * {{
+            color: {t["accent_text"]} !important;
+        }}
+        [class*="st-key-"][class*="_del_"] button {{
+            text-align: center !important;
+            padding: 0.56rem 0.25rem !important;
+            justify-content: center !important;
+        }}
+        [data-testid="stTooltipContent"] {{
+            background-color: {t["surface_muted"]} !important;
+            color: {t["text"]} !important;
+            border: 1px solid {t["border"]} !important;
         }}
         .po-card {{
             background: {t["bg"]};
@@ -456,9 +481,12 @@ def _apply_theme(theme_name: str) -> dict[str, str]:
             padding: 0.5rem 0.9rem 0.7rem 0.9rem !important;
         }}
         .po-divider {{
-            border: none;
-            border-top: 1px solid {t["border"]};
-            margin: 0.85rem 0;
+            border: none !important;
+            border-top: 1px solid {t["border"]} !important;
+            background: transparent !important;
+            opacity: 1 !important;
+            height: 0 !important;
+            margin: 0.85rem 0 !important;
         }}
         html, body, .stApp, [data-testid="stAppViewContainer"], [data-testid="stMain"] {{
             overflow-x: hidden !important;
