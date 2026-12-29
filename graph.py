@@ -264,10 +264,14 @@ def policy_agent_node(state: AgentState) -> dict[str, Any]:
     policy_result = lookup_policy(user_message)
 
     final_answer = policy_result["answer"]
+    policy_source = str(policy_result.get("source", "mock-fallback"))
     mode = state.get("llm_mode", "local_fallback")
     client = _get_groq_client()
 
-    if client is not None and policy_result["grounded"]:
+    # Skip a second LLM pass when `hybrid-policy-rag` already generated a cited answer.
+    if policy_source == "hybrid-policy-rag":
+        mode = "groq"
+    elif client is not None and policy_result["grounded"]:
         system_prompt = (
             "You are a professional Policy Operations Assistant. Provide a complete, "
             "well-structured answer using ONLY the retrieved policy text below. Use clear "
@@ -300,7 +304,8 @@ def policy_agent_node(state: AgentState) -> dict[str, Any]:
         "agent": "policy_agent_node",
         "decision": "grounded_lookup" if policy_result["grounded"] else "no_policy_match",
         "next_node": "END",
-        "reason": "Called lookup_policy() matching hybrid-policy-rag schema.",
+        "reason": f"Called lookup_policy() via {policy_source}.",
+        "source": policy_source,
         "tool": "lookup_policy",
         "tool_input": {"query": user_message},
         "tool_output": policy_result,

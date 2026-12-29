@@ -1,28 +1,80 @@
-"""Policy lookup tool with a drop-in interface for `hybrid-policy-rag`.
+"""Policy lookup tool integrated with sibling `hybrid-policy-rag`.
 
-This module ships with clean mock responses for offline/standalone demos.
-To connect your live RAG engine later, swap in `query_policy_rag` at the
-marked integration point below.
+Attempts to import and query `D:\\project\\hybrid-policy-rag\\rag_engine.py`
+(`query_policy_rag(query, top_k=4, use_rerank=False)`). Falls back gracefully
+to clean mock policy responses when the sibling repo, dependencies, API keys,
+or search index are unavailable.
 """
 
 from __future__ import annotations
 
+import os
+import sys
 import time
+from pathlib import Path
 from typing import Any
 
-# ---------------------------------------------------------------------------
-# Plug-in point for `hybrid-policy-rag`:
-#
-#   1. Ensure `hybrid-policy-rag` is importable on `PYTHONPATH` (or copy
-#      `rag_engine.py` and its index assets into this workspace).
-#   2. Uncomment the import below:
-#
-#      from rag_engine import query_policy_rag
-#
-#   3. Replace the mock lookup logic inside `lookup_policy()` with:
-#
-#      return query_policy_rag(query, top_k=4, use_rerank=False)
-# ---------------------------------------------------------------------------
+from dotenv import load_dotenv
+
+_LOCAL_PROJECT_DIR = Path(__file__).resolve().parents[1]
+_RAG_REPO_DIR = Path(__file__).resolve().parents[2] / "hybrid-policy-rag"
+
+
+def _load_env_files() -> None:
+    """Load local and sibling `.env` files so GROQ_API_KEY and GEMINI_API_KEY resolve."""
+    local_env = _LOCAL_PROJECT_DIR / ".env"
+    if local_env.is_file():
+        load_dotenv(dotenv_path=local_env, override=False)
+
+    rag_env = _RAG_REPO_DIR / ".env"
+    if rag_env.is_file():
+        load_dotenv(dotenv_path=rag_env, override=False)
+
+
+def _try_query_hybrid_rag(query: str, top_k: int = 4, use_rerank: bool = False) -> dict[str, Any] | None:
+    """Query the live `hybrid-policy-rag` engine, returning None on graceful fallback."""
+    if not _RAG_REPO_DIR.is_dir():
+        return None
+
+    _load_env_files()
+
+    rag_path_str = str(_RAG_REPO_DIR)
+    if rag_path_str not in sys.path:
+        sys.path.insert(0, rag_path_str)
+
+    try:
+        import rag_engine
+    except (ImportError, ModuleNotFoundError):
+        return None
+
+    try:
+        engine = rag_engine.get_engine()
+
+        # `ingest.STORAGE_DIR` is a relative path ("storage"); resolve it against
+        # the sibling `hybrid-policy-rag` directory so index files are always found.
+        if not os.path.isabs(engine.storage_dir):
+            resolved_storage = _RAG_REPO_DIR / engine.storage_dir
+            engine.storage_dir = str(resolved_storage)
+
+        if not engine.has_index():
+            return None
+
+        result = rag_engine.query_policy_rag(
+            query,
+            top_k=top_k,
+            use_rerank=use_rerank,
+        )
+    except (ImportError, ModuleNotFoundError, FileNotFoundError, ValueError):
+        return None
+
+    return {
+        "query": str(result.get("query", query)),
+        "answer": str(result.get("answer", "")),
+        "grounded": bool(result.get("grounded", False)),
+        "citations": list(result.get("citations") or []),
+        "latency_sec": round(float(result.get("latency_sec", 0.0)), 4),
+        "source": "hybrid-policy-rag",
+    }
 
 _MOCK_POLICIES: list[dict[str, Any]] = [
     {
@@ -189,25 +241,26 @@ def _score_policy(query_lower: str, keywords: tuple[str, ...]) -> int:
 
 
 def lookup_policy(query: str) -> dict[str, Any]:
-    """Retrieve a grounded policy answer matching the `hybrid-policy-rag` schema.
+    """Retrieve a grounded policy answer using `hybrid-policy-rag` with mock fallback.
 
     Returns:
-        dict with exact schema:
+        dict with schema:
         {
             "query": str,
             "answer": str,
             "grounded": bool,
             "citations": list,
             "latency_sec": float,
+            "source": "hybrid-policy-rag" | "mock-fallback",
         }
     """
-    start_time = time.perf_counter()
-
-    # --- Swap in `hybrid-policy-rag` here ---
-    # from rag_engine import query_policy_rag
-    # return query_policy_rag(query, top_k=4, use_rerank=False)
-
     cleaned_query = (query or "").strip()
+
+    live_result = _try_query_hybrid_rag(cleaned_query, top_k=4, use_rerank=False)
+    if live_result is not None:
+        return live_result
+
+    start_time = time.perf_counter()
     query_lower = cleaned_query.lower()
 
     best_match: dict[str, Any] | None = None
@@ -241,4 +294,5 @@ def lookup_policy(query: str) -> dict[str, Any]:
         "grounded": grounded,
         "citations": citations,
         "latency_sec": latency_sec,
+        "source": "mock-fallback",
     }

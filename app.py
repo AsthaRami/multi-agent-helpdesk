@@ -433,9 +433,11 @@ def _render_policy_card(policy_result: dict[str, Any]) -> None:
     grounded = bool(policy_result.get("grounded"))
     citations = policy_result.get("citations") or []
     latency_ms = round(float(policy_result.get("latency_sec", 0.0)) * 1000, 1)
+    source = str(policy_result.get("source", "mock-fallback"))
 
     pill_cls = "po-pill-green" if grounded else "po-pill-amber"
     pill_text = "Grounded Policy" if grounded else "No Direct Match"
+    source_cls = "po-pill-blue" if source == "hybrid-policy-rag" else "po-pill"
 
     citations_html = ""
     if citations:
@@ -459,7 +461,10 @@ def _render_policy_card(policy_result: dict[str, Any]) -> None:
         f"""
         <div class="po-card">
             <div class="po-badge-row" style="justify-content: space-between;">
-                <span class="po-pill {pill_cls}">{pill_text}</span>
+                <div class="po-badge-row">
+                    <span class="po-pill {pill_cls}">{pill_text}</span>
+                    <span class="po-pill {source_cls}">{html.escape(source)}</span>
+                </div>
                 <span class="po-pill">{latency_ms} ms</span>
             </div>
             {citations_html}
@@ -531,12 +536,14 @@ def _render_execution_trace(trace: list[dict[str, Any]], t: dict[str, str]) -> N
             decision = html.escape(str(item.get("decision", ""))).replace("_", " ").title()
             tool = item.get("tool")
             tool_text = f" · {html.escape(str(tool))}()" if tool else ""
+            source = item.get("source")
+            source_text = f" · {html.escape(str(source))}" if source else ""
             latency_ms = round(float(item.get("latency_sec", 0.0)) * 1000, 1)
 
             rows_html.append(
                 f'<div class="po-trace-row">'
                 f'<span style="color:{t["text"]};font-weight:500;">{idx}. {step}{tool_text}</span>'
-                f'<span style="color:{t["text_muted"]};">{decision} · {latency_ms} ms</span>'
+                f'<span style="color:{t["text_muted"]};">{decision}{source_text} · {latency_ms} ms</span>'
                 f"</div>"
             )
 
