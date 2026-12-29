@@ -152,23 +152,47 @@ def _apply_theme(theme_name: str) -> dict[str, str]:
             font-weight: 500 !important;
             white-space: nowrap !important;
         }}
-        [data-testid="stPopover"] > button {{
+        [data-testid="stPopover"] button,
+        [data-testid="stPopoverButton"],
+        [data-testid="stPopover"] [data-testid="stBaseButton-secondary"] {{
             background-color: {t["surface"]} !important;
             color: {t["text_body"]} !important;
             border: 1px solid {t["border"]} !important;
             border-radius: 999px !important;
-            font-size: 0.8rem !important;
+            font-size: 0.82rem !important;
             font-weight: 500 !important;
-            padding: 0.28rem 0.85rem !important;
+            padding: 0.34rem 0.9rem !important;
+            box-shadow: none !important;
         }}
-        [data-testid="stPopover"] > button:hover {{
+        [data-testid="stPopover"] button *,
+        [data-testid="stPopoverButton"] * {{
+            color: {t["text_body"]} !important;
+        }}
+        [data-testid="stPopover"] button svg,
+        [data-testid="stPopoverButton"] svg {{
+            fill: {t["text_muted"]} !important;
+            color: {t["text_muted"]} !important;
+        }}
+        [data-testid="stPopover"] button:hover,
+        [data-testid="stPopoverButton"]:hover {{
             border-color: {t["accent"]} !important;
+            background-color: {t["accent_soft"]} !important;
             color: {t["accent_text"]} !important;
         }}
-        [data-testid="stPopoverBody"] {{
+        [data-testid="stPopover"] button:hover *,
+        [data-testid="stPopoverButton"]:hover * {{
+            color: {t["accent_text"]} !important;
+        }}
+        [data-testid="stPopoverBody"],
+        div[data-baseweb="popover"] > div {{
             background-color: {t["surface"]} !important;
             border: 1px solid {t["border"]} !important;
             border-radius: 12px !important;
+            color: {t["text_body"]} !important;
+        }}
+        [data-testid="stPopoverBody"] p,
+        [data-testid="stPopoverBody"] span,
+        [data-testid="stPopoverBody"] small {{
             color: {t["text_body"]} !important;
         }}
         [data-testid="stToggle"] label:has(input:checked) > div:first-of-type,
