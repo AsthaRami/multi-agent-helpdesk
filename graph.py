@@ -21,9 +21,10 @@ from groq import Groq
 from langgraph.graph import END, START, StateGraph
 
 from tools.action_tool import calculate_working_days, draft_support_ticket
+from tools.config import get_groq_api_key as _get_groq_api_key, load_runtime_secrets
 from tools.policy_tool import lookup_policy
 
-load_dotenv()
+load_runtime_secrets()
 
 MODEL_NAME = "openai/gpt-oss-120b"
 
@@ -52,9 +53,8 @@ class AgentState(TypedDict):
 
 
 def get_groq_api_key() -> str:
-    """Return the configured Groq API key, or an empty string if unset."""
-    load_dotenv()
-    return os.getenv("GROQ_API_KEY", "").strip()
+    """Return the configured Groq API key from env, `.env`, or `st.secrets`."""
+    return _get_groq_api_key()
 
 
 def _get_groq_client() -> Groq | None:

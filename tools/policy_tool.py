@@ -1,80 +1,246 @@
-"""Policy lookup tool integrated with sibling `hybrid-policy-rag`.
+"""Policy lookup tool integrated with built-in KB (`storage/` or `hybrid-policy-rag`).
 
-Attempts to import and query `D:\\project\\hybrid-policy-rag\\rag_engine.py`
-(`query_policy_rag(query, top_k=4, use_rerank=False)`). Falls back gracefully
-to clean mock policy responses when the sibling repo, dependencies, API keys,
-or search index are unavailable.
+Works both locally (sibling `../hybrid-policy-rag`) and on Streamlit Cloud
+(in-repo `./storage` or `./hybrid-policy-rag/storage`) using relative paths
+only — no hardcoded drive paths. Falls back gracefully to mock responses if
+neither the KB index nor required API keys are available.
 """
 
 from __future__ import annotations
 
+import json
 import os
+import pickle
+import re
 import sys
 import time
 from pathlib import Path
 from typing import Any
 
-from dotenv import load_dotenv
+from tools.config import (
+    get_gemini_api_key,
+    get_groq_api_key,
+    load_runtime_secrets,
+    resolve_kb_storage_dir,
+    resolve_rag_repo_dir,
+)
 
-_LOCAL_PROJECT_DIR = Path(__file__).resolve().parents[1]
-_RAG_REPO_DIR = Path(__file__).resolve().parents[2] / "hybrid-policy-rag"
+_CITATION_PATTERN = re.compile(r"\(([^()]+?\.pdf)\s*,\s*Page\s*(\d+)\)", re.IGNORECASE)
+_NOT_FOUND_SENTINEL = "I could not find this information in the provided documents."
+_TOKEN_PATTERN = re.compile(r"[a-z0-9]+")
+_STOPWORDS = frozenset({
+    "a", "an", "and", "are", "as", "at", "be", "but", "by", "for", "if",
+    "in", "into", "is", "it", "no", "not", "of", "on", "or", "such", "that",
+    "the", "their", "then", "there", "these", "they", "this", "to", "was",
+    "will", "with", "from", "have", "has", "had", "been", "were", "can",
+    "could", "would", "should", "may", "might", "must", "shall", "do", "does",
+    "did", "about", "what", "which", "who", "when", "where", "why", "how",
+})
 
 
-def _load_env_files() -> None:
-    """Load local and sibling `.env` files so GROQ_API_KEY and GEMINI_API_KEY resolve."""
-    local_env = _LOCAL_PROJECT_DIR / ".env"
-    if local_env.is_file():
-        load_dotenv(dotenv_path=local_env, override=False)
+def _tokenize_kb(text: str, use_v2: bool = True) -> list[str]:
+    if not use_v2:
+        return (text or "").lower().split()
+    tokens = _TOKEN_PATTERN.findall((text or "").lower())
+    filtered = [t for t in tokens if t not in _STOPWORDS and len(t) > 1]
+    return filtered if filtered else tokens
 
-    rag_env = _RAG_REPO_DIR / ".env"
-    if rag_env.is_file():
-        load_dotenv(dotenv_path=rag_env, override=False)
+
+def _query_local_storage_directly(
+    query: str,
+    storage_dir: Path,
+    top_k: int = 4,
+    rrf_k: int = 60,
+    alpha: float = 0.5,
+) -> dict[str, Any] | None:
+    """Query a `hybrid-policy-rag` storage folder directly without needing `rag_engine.py`."""
+    gemini_key = get_gemini_api_key()
+    groq_key = get_groq_api_key()
+    if not gemini_key or not groq_key:
+        return None
+
+    t_start = time.perf_counter()
+    try:
+        import faiss
+        import numpy as np
+        from google import genai
+        from groq import Groq
+
+        index = faiss.read_index(str(storage_dir / "faiss.index"))
+        with open(storage_dir / "chunks.pkl", "rb") as f:
+            chunks = pickle.load(f)
+        with open(storage_dir / "bm25.pkl", "rb") as f:
+            bm25 = pickle.load(f)
+
+        meta: dict[str, Any] = {}
+        meta_path = storage_dir / "meta.json"
+        if meta_path.is_file():
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+
+    total = len(chunks)
+    if total == 0:
+        return None
+
+    is_cosine = meta.get("metric", "l2") == "cosine"
+    use_v2 = meta.get("tokenizer", "whitespace_v1") != "whitespace_v1"
+    embedding_model = str(meta.get("embedding_model", "gemini-embedding-001"))
+    pool_k = min(max(top_k * 3, 12), total)
+
+    try:
+        genai_client = genai.Client(api_key=gemini_key)
+        emb = genai_client.models.embed_content(model=embedding_model, contents=query)
+        q_vec = np.array([emb.embeddings[0].values], dtype="float32")
+        if is_cosine:
+            faiss.normalize_L2(q_vec)
+        _, raw_indices = index.search(q_vec, pool_k)
+
+        faiss_ranks: dict[int, int] = {}
+        rank_c = 1
+        for idx in raw_indices[0].tolist():
+            if idx == -1 or idx >= total:
+                continue
+            faiss_ranks[idx] = rank_c
+            rank_c += 1
+
+        q_tokens = _tokenize_kb(query, use_v2=use_v2)
+        bm25_all = bm25.get_scores(q_tokens)
+        sorted_bm25 = np.argsort(bm25_all)[::-1]
+        bm25_ranks: dict[int, int] = {}
+        bm25_scores: dict[int, float] = {}
+        rank_c = 1
+        for idx in sorted_bm25.tolist():
+            score = float(bm25_all[idx])
+            if score <= 0.0 and rank_c > top_k:
+                break
+            bm25_ranks[idx] = rank_c
+            bm25_scores[idx] = score
+            rank_c += 1
+            if rank_c > pool_k:
+                break
+
+        rrf_scores: dict[int, float] = {}
+        for idx in set(faiss_ranks) | set(bm25_ranks):
+            val = 0.0
+            if idx in faiss_ranks:
+                val += alpha / (rrf_k + faiss_ranks[idx])
+            if idx in bm25_ranks and bm25_scores.get(idx, 0.0) > 0.0:
+                val += (1.0 - alpha) / (rrf_k + bm25_ranks[idx])
+            if val > 0.0:
+                rrf_scores[idx] = val
+
+        ordered = sorted(rrf_scores, key=rrf_scores.get, reverse=True)[:top_k]
+        sources = []
+        for idx in ordered:
+            item = dict(chunks[idx])
+            item["rrf_score"] = round(rrf_scores[idx], 5)
+            sources.append(item)
+
+        if not sources:
+            return {
+                "query": query,
+                "answer": _NOT_FOUND_SENTINEL,
+                "grounded": False,
+                "citations": [],
+                "latency_sec": round(time.perf_counter() - t_start, 2),
+                "source": "hybrid-policy-rag",
+            }
+
+        context_text = "\n\n".join(
+            f"[Source {i}: {c.get('source', 'unknown.pdf')} | Page {c.get('page', 1)}]\n{c.get('text', '')}"
+            for i, c in enumerate(sources, start=1)
+        )
+        system_prompt = (
+            "You are a helpful, citation-grounded Document & Operations Assistant. "
+            "Answer the user's question using the provided documents "
+            "(knowledge base or user-uploaded PDF).\n"
+            "Rules:\n"
+            "1. Answer clearly using any relevant facts found in the retrieved chunks, "
+            "even if the document is a report, resume, notice, or handbook rather than a formal policy.\n"
+            "2. Every factual claim must include an exact inline citation formatted as "
+            "(filename.pdf, Page X) matching the source labels in the context.\n"
+            "3. Do NOT use raw HTML tags like `<br>` inside Markdown tables. Use clean headings + bullet points or concise comma-separated text inside cells.\n"
+            f"4. Only respond with '{_NOT_FOUND_SENTINEL}' if the chunks truly do not contain the answer."
+        )
+
+        groq_client = Groq(api_key=groq_key)
+        model_name = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
+        completion = groq_client.chat.completions.create(
+            model=model_name,
+            temperature=0.1,
+            max_tokens=2048,
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": f"Context:\n{context_text}\n\nQuestion: {query}"},
+            ],
+        )
+        answer = (completion.choices[0].message.content or "").strip()
+    except Exception:
+        return None
+
+    citations_found = _CITATION_PATTERN.findall(answer)
+    is_refusal = _NOT_FOUND_SENTINEL.lower() in answer.lower()
+    grounded = (not is_refusal) and len(citations_found) > 0
+
+    return {
+        "query": query,
+        "answer": answer,
+        "grounded": grounded,
+        "citations": [
+            {
+                "source": str(s.get("source", "unknown.pdf")),
+                "page": int(s.get("page", 1)),
+                "rrf_score": float(s.get("rrf_score") or 0.0),
+            }
+            for s in sources
+        ],
+        "latency_sec": round(time.perf_counter() - t_start, 2),
+        "source": "hybrid-policy-rag",
+    }
 
 
 def _try_query_hybrid_rag(query: str, top_k: int = 4, use_rerank: bool = False) -> dict[str, Any] | None:
-    """Query the live `hybrid-policy-rag` engine, returning None on graceful fallback."""
-    if not _RAG_REPO_DIR.is_dir():
-        return None
+    """Query live `hybrid-policy-rag` (via `rag_engine` if present, else direct storage)."""
+    load_runtime_secrets()
+    storage_dir = resolve_kb_storage_dir()
+    rag_repo_dir = resolve_rag_repo_dir()
 
-    _load_env_files()
+    if rag_repo_dir is not None:
+        rag_path_str = str(rag_repo_dir)
+        if rag_path_str not in sys.path:
+            sys.path.insert(0, rag_path_str)
 
-    rag_path_str = str(_RAG_REPO_DIR)
-    if rag_path_str not in sys.path:
-        sys.path.insert(0, rag_path_str)
+        try:
+            import rag_engine
 
-    try:
-        import rag_engine
-    except (ImportError, ModuleNotFoundError):
-        return None
+            engine = rag_engine.get_engine()
+            if storage_dir is not None:
+                engine.storage_dir = str(storage_dir)
+            elif not os.path.isabs(engine.storage_dir):
+                engine.storage_dir = str(rag_repo_dir / engine.storage_dir)
 
-    try:
-        engine = rag_engine.get_engine()
+            if engine.has_index():
+                result = rag_engine.query_policy_rag(
+                    query,
+                    top_k=top_k,
+                    use_rerank=use_rerank,
+                )
+                return {
+                    "query": str(result.get("query", query)),
+                    "answer": str(result.get("answer", "")),
+                    "grounded": bool(result.get("grounded", False)),
+                    "citations": list(result.get("citations") or []),
+                    "latency_sec": round(float(result.get("latency_sec", 0.0)), 4),
+                    "source": "hybrid-policy-rag",
+                }
+        except (ImportError, ModuleNotFoundError, FileNotFoundError, ValueError):
+            pass
 
-        # `ingest.STORAGE_DIR` is a relative path ("storage"); resolve it against
-        # the sibling `hybrid-policy-rag` directory so index files are always found.
-        if not os.path.isabs(engine.storage_dir):
-            resolved_storage = _RAG_REPO_DIR / engine.storage_dir
-            engine.storage_dir = str(resolved_storage)
+    if storage_dir is not None:
+        return _query_local_storage_directly(query, storage_dir, top_k=top_k)
 
-        if not engine.has_index():
-            return None
-
-        result = rag_engine.query_policy_rag(
-            query,
-            top_k=top_k,
-            use_rerank=use_rerank,
-        )
-    except (ImportError, ModuleNotFoundError, FileNotFoundError, ValueError):
-        return None
-
-    return {
-        "query": str(result.get("query", query)),
-        "answer": str(result.get("answer", "")),
-        "grounded": bool(result.get("grounded", False)),
-        "citations": list(result.get("citations") or []),
-        "latency_sec": round(float(result.get("latency_sec", 0.0)), 4),
-        "source": "hybrid-policy-rag",
-    }
+    return None
 
 _MOCK_POLICIES: list[dict[str, Any]] = [
     {

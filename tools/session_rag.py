@@ -16,7 +16,13 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from dotenv import load_dotenv
+from tools.config import (
+    PROJECT_ROOT,
+    get_gemini_api_key,
+    get_groq_api_key,
+    load_runtime_secrets,
+    resolve_kb_storage_dir,
+)
 
 MAX_UPLOAD_PAGES = 50
 CHUNK_SIZE = 1000
@@ -27,9 +33,7 @@ EMBEDDING_MODEL = "gemini-embedding-001"
 DEFAULT_RRF_K = 60
 NOT_FOUND_SENTINEL = "I could not find this information in the provided documents."
 
-_LOCAL_PROJECT_DIR = Path(__file__).resolve().parents[1]
-_RAG_REPO_DIR = Path(__file__).resolve().parents[2] / "hybrid-policy-rag"
-_UPLOADED_STORE_DIR = _LOCAL_PROJECT_DIR / "uploaded_docs"
+_UPLOADED_STORE_DIR = PROJECT_ROOT / "uploaded_docs"
 
 _CITATION_PATTERN = re.compile(r"\(([^()]+?\.pdf)\s*,\s*Page\s*(\d+)\)", re.IGNORECASE)
 _TOKEN_PATTERN = re.compile(r"[a-z0-9]+")
@@ -44,13 +48,7 @@ _STOPWORDS = frozenset({
 
 
 def _load_env_files() -> None:
-    local_env = _LOCAL_PROJECT_DIR / ".env"
-    if local_env.is_file():
-        load_dotenv(dotenv_path=local_env, override=False)
-
-    rag_env = _RAG_REPO_DIR / ".env"
-    if rag_env.is_file():
-        load_dotenv(dotenv_path=rag_env, override=False)
+    load_runtime_secrets()
 
 
 def _tokenize(text: str) -> List[str]:
@@ -179,11 +177,11 @@ def build_session_index(
     Returns:
         (session_index_or_none, warning_messages)
     """
-    _load_env_files()
-    gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
+    gemini_key = get_gemini_api_key()
     if not gemini_key:
         raise RuntimeError(
-            "GEMINI_API_KEY is required to index uploaded PDFs. Add it to your `.env` file and restart."
+            "GEMINI_API_KEY (or GOOGLE_API_KEY) is required to index uploaded PDFs. "
+            "Add it to `.env` or Streamlit Cloud Secrets and restart."
         )
 
     import faiss
@@ -322,11 +320,11 @@ def query_session_rag(
             "source": "session-uploaded-pdf",
         }
 
-    gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
-    groq_key = os.getenv("GROQ_API_KEY", "").strip()
+    gemini_key = get_gemini_api_key()
+    groq_key = get_groq_api_key()
     if not gemini_key or not groq_key:
         raise RuntimeError(
-            "Both GEMINI_API_KEY and GROQ_API_KEY are required to query uploaded PDFs."
+            "Both GEMINI_API_KEY (or GOOGLE_API_KEY) and GROQ_API_KEY are required to query uploaded PDFs."
         )
 
     import faiss
@@ -696,8 +694,11 @@ def remove_document_from_index(
 
 
 def list_default_kb_documents() -> List[Dict[str, Any]]:
-    """List default `hybrid-policy-rag` PDF filenames and page counts if available."""
-    chunks_path = _RAG_REPO_DIR / "storage" / "chunks.pkl"
+    """List default KB PDF filenames and page counts using relative storage paths."""
+    storage_dir = resolve_kb_storage_dir()
+    if storage_dir is None:
+        return []
+    chunks_path = storage_dir / "chunks.pkl"
     if not chunks_path.is_file():
         return []
 

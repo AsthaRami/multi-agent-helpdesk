@@ -13,6 +13,11 @@ from typing import Any
 
 import streamlit as st
 
+from tools.config import load_runtime_secrets
+
+# Populate os.environ from local `.env` and Streamlit Cloud `st.secrets` at startup
+load_runtime_secrets()
+
 from graph import get_groq_api_key, run_assistant
 from tools.session_rag import (
     MAX_UPLOAD_PAGES,
