@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import html
+import json
+import uuid
+from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 import streamlit as st
@@ -11,9 +15,8 @@ from graph import get_groq_api_key, run_assistant
 
 st.set_page_config(
     page_title="Policy Ops Assistant",
-    page_icon="🧭",
     layout="wide",
-    initial_sidebar_state="expanded",
+    initial_sidebar_state="auto",
 )
 
 SAMPLE_PROMPTS = [
@@ -106,6 +109,9 @@ def _apply_theme(theme_name: str) -> dict[str, str]:
             background-color: {t["bg"]} !important;
             color: {t["text"]} !important;
         }}
+        [data-testid="stAppDeployButton"], .stAppDeployButton {{
+            display: none !important;
+        }}
         [data-testid="stHeader"], [data-testid="stToolbar"] {{
             background-color: {t["header_bg"]} !important;
             color: {t["text_body"]} !important;
@@ -130,6 +136,41 @@ def _apply_theme(theme_name: str) -> dict[str, str]:
         [data-testid="stSidebar"] svg {{
             fill: currentColor !important;
         }}
+        .st-key-dark_mode_switch {{
+            position: fixed !important;
+            top: 0.72rem !important;
+            right: 1.25rem !important;
+            z-index: 999999 !important;
+            width: auto !important;
+            margin: 0 !important;
+        }}
+        .st-key-dark_mode_switch [data-testid="stWidgetLabel"] p,
+        .st-key-dark_mode_switch label,
+        .st-key-dark_mode_switch span {{
+            color: {t["text_body"]} !important;
+            font-size: 0.88rem !important;
+            font-weight: 500 !important;
+            white-space: nowrap !important;
+        }}
+        [data-testid="stPopover"] > button {{
+            background-color: {t["surface"]} !important;
+            color: {t["text_body"]} !important;
+            border: 1px solid {t["border"]} !important;
+            border-radius: 999px !important;
+            font-size: 0.8rem !important;
+            font-weight: 500 !important;
+            padding: 0.28rem 0.85rem !important;
+        }}
+        [data-testid="stPopover"] > button:hover {{
+            border-color: {t["accent"]} !important;
+            color: {t["accent_text"]} !important;
+        }}
+        [data-testid="stPopoverBody"] {{
+            background-color: {t["surface"]} !important;
+            border: 1px solid {t["border"]} !important;
+            border-radius: 12px !important;
+            color: {t["text_body"]} !important;
+        }}
         [data-testid="stToggle"] label:has(input:checked) > div:first-of-type,
         [data-testid="stCheckbox"] label:has(input:checked) > div:first-of-type {{
             background-color: {t["accent"]} !important;
@@ -141,9 +182,10 @@ def _apply_theme(theme_name: str) -> dict[str, str]:
         [data-testid="stSpinner"] * {{
             color: {t["text_body"]} !important;
         }}
-        .block-container {{
+        .block-container,
+        [data-testid="stMainBlockContainer"] {{
             max-width: 860px !important;
-            padding-top: 1.5rem !important;
+            padding-top: 4.75rem !important;
             padding-bottom: 6rem !important;
         }}
         .po-header {{
@@ -418,9 +460,117 @@ def _apply_theme(theme_name: str) -> dict[str, str]:
             border-top: 1px solid {t["border"]};
             margin: 0.85rem 0;
         }}
-        @media (max-width: 640px) {{
+        html, body, .stApp, [data-testid="stAppViewContainer"], [data-testid="stMain"] {{
+            overflow-x: hidden !important;
+        }}
+        .po-header, .po-title, .po-subtitle, .po-card, .po-citation, .po-trace-row,
+        [data-testid="stChatMessageContent"] {{
+            word-break: break-word;
+            overflow-wrap: anywhere;
+        }}
+        .po-badge-row {{
+            display: flex;
+            flex-wrap: wrap;
+            gap: 0.4rem;
+            align-items: center;
+        }}
+        .po-citation {{
+            max-width: 100%;
+            word-break: break-word;
+            overflow-wrap: anywhere;
+        }}
+        [data-testid="stExpanderDetails"] {{
+            overflow-x: auto !important;
+            -webkit-overflow-scrolling: touch;
+        }}
+        [data-testid="stExpanderDetails"] table,
+        [data-testid="stExpanderDetails"] pre,
+        [data-testid="stExpanderDetails"] [data-testid="stJson"],
+        [data-testid="stChatMessageContent"] table,
+        [data-testid="stChatMessageContent"] pre {{
+            display: block;
+            max-width: 100% !important;
+            overflow-x: auto !important;
+            -webkit-overflow-scrolling: touch;
+        }}
+        @media (max-width: 768px) {{
+            .block-container,
+            [data-testid="stMainBlockContainer"] {{
+                padding-left: 0.75rem !important;
+                padding-right: 0.75rem !important;
+                padding-top: 4.4rem !important;
+                padding-bottom: 5.5rem !important;
+                max-width: 100% !important;
+            }}
+            .st-key-dark_mode_switch {{
+                top: 0.65rem !important;
+                right: 0.85rem !important;
+            }}
+            .po-header {{
+                padding: 0.95rem 1rem !important;
+                margin-bottom: 0.9rem !important;
+            }}
+            .po-title {{
+                font-size: 1.5rem !important;
+                line-height: 1.25 !important;
+                word-break: break-word;
+                overflow-wrap: anywhere;
+            }}
+            .po-subtitle {{
+                font-size: 0.85rem !important;
+                line-height: 1.45 !important;
+            }}
+            [data-testid="stChatMessage"] {{
+                padding: 0.85rem 0.9rem !important;
+                margin-bottom: 0.75rem !important;
+                gap: 0.55rem !important;
+            }}
+            [data-testid="stMain"] [data-testid="stHorizontalBlock"] {{
+                flex-direction: column !important;
+                gap: 0.5rem !important;
+            }}
+            [data-testid="stMain"] [data-testid="stHorizontalBlock"] > [data-testid="column"],
+            [data-testid="stMain"] [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {{
+                width: 100% !important;
+                flex: 1 1 100% !important;
+                min-width: 100% !important;
+            }}
             .po-metric-grid {{
-                grid-template-columns: 1fr;
+                grid-template-columns: 1fr !important;
+                gap: 0.5rem !important;
+            }}
+            .po-trace-row {{
+                flex-direction: column !important;
+                align-items: flex-start !important;
+                gap: 0.2rem !important;
+                width: 100% !important;
+            }}
+            .po-badge-row {{
+                flex-wrap: wrap !important;
+                gap: 0.4rem !important;
+            }}
+            .po-pill {{
+                max-width: 100% !important;
+                white-space: normal !important;
+                word-break: break-word;
+            }}
+            [data-testid="stBottomBlockContainer"],
+            .stChatFloatingInputContainer {{
+                padding-left: 0.75rem !important;
+                padding-right: 0.75rem !important;
+            }}
+            [data-testid="stChatInput"] {{
+                width: 100% !important;
+                max-width: 100% !important;
+            }}
+            [data-testid="stChatInput"] textarea {{
+                font-size: 0.95rem !important;
+            }}
+            [data-testid="stExpander"] summary {{
+                padding: 0.55rem 0.75rem !important;
+            }}
+            [data-testid="stExpanderDetails"] {{
+                padding: 0.45rem 0.75rem 0.65rem 0.75rem !important;
             }}
         }}
         </style>
@@ -550,7 +700,103 @@ def _render_execution_trace(trace: list[dict[str, Any]], t: dict[str, str]) -> N
         _render_html(f'<div style="padding:0.15rem 0;">{"".join(rows_html)}</div>')
 
 
+def _render_assistant_extras(msg: dict[str, Any], t: dict[str, str]) -> None:
+    if msg.get("policy_result"):
+        _render_policy_card(msg["policy_result"])
+    elif msg.get("action_type") == "ticket_draft" and msg.get("action_result"):
+        _render_ticket_card(msg["action_result"], t)
+    elif msg.get("action_type") == "timeline_calc" and msg.get("action_result"):
+        _render_timeline_card(msg["action_result"])
+
+    _render_execution_trace(msg.get("agent_trace") or [], t)
+
+
+_HISTORY_FILE = Path(__file__).resolve().parent / "chat_history.json"
+
+
+def _load_conversations() -> list[dict[str, Any]]:
+    if not _HISTORY_FILE.is_file():
+        return []
+    try:
+        data = json.loads(_HISTORY_FILE.read_text(encoding="utf-8"))
+        return data if isinstance(data, list) else []
+    except (OSError, json.JSONDecodeError):
+        return []
+
+
+def _save_conversations(conversations: list[dict[str, Any]]) -> None:
+    try:
+        _HISTORY_FILE.write_text(
+            json.dumps(conversations, ensure_ascii=False, indent=2, default=str),
+            encoding="utf-8",
+        )
+    except OSError:
+        pass
+
+
+def _make_title(text: str) -> str:
+    compact = " ".join((text or "").strip().split())
+    if len(compact) <= 34:
+        return compact or "New conversation"
+    return compact[:31].rstrip() + "..."
+
+
+def _save_active_conversation() -> None:
+    messages = st.session_state.messages
+    if not messages:
+        return
+
+    conv_id = st.session_state.active_chat_id
+    if not conv_id:
+        conv_id = uuid.uuid4().hex[:10]
+        st.session_state.active_chat_id = conv_id
+
+    first_user_msg = next((m.get("content", "") for m in messages if m.get("role") == "user"), "")
+    title = _make_title(first_user_msg)
+    updated_at = datetime.now().strftime("%Y-%m-%d %H:%M")
+
+    conversations = [c for c in st.session_state.conversations if c.get("id") != conv_id]
+    conversations.insert(
+        0,
+        {
+            "id": conv_id,
+            "title": title,
+            "updated_at": updated_at,
+            "messages": list(messages),
+        },
+    )
+    st.session_state.conversations = conversations
+    _save_conversations(conversations)
+
+
+def _start_new_chat() -> None:
+    st.session_state.active_chat_id = None
+    st.session_state.messages = []
+    st.session_state.pending_prompt = None
+
+
+def _open_conversation(conv_id: str) -> None:
+    for conv in st.session_state.conversations:
+        if conv.get("id") == conv_id:
+            st.session_state.active_chat_id = conv_id
+            st.session_state.messages = list(conv.get("messages") or [])
+            st.session_state.pending_prompt = None
+            return
+
+
+def _delete_conversation(conv_id: str) -> None:
+    conversations = [c for c in st.session_state.conversations if c.get("id") != conv_id]
+    st.session_state.conversations = conversations
+    _save_conversations(conversations)
+    if st.session_state.active_chat_id == conv_id:
+        _start_new_chat()
+
+
 def _init_session() -> None:
+    if "conversations" not in st.session_state:
+        st.session_state.conversations = _load_conversations()
+    if "active_chat_id" not in st.session_state:
+        st.session_state.active_chat_id = None
     if "messages" not in st.session_state:
         st.session_state.messages = []
     if "pending_prompt" not in st.session_state:
@@ -559,18 +805,23 @@ def _init_session() -> None:
         st.session_state.dark_mode = False
 
 
-def _handle_prompt(prompt: str) -> None:
+def _stream_turn(prompt: str, t: dict[str, str]) -> None:
+    """Render user bubble immediately, show spinner, then swap in final assistant response."""
     cleaned = prompt.strip()
     if not cleaned:
         return
 
     st.session_state.messages.append({"role": "user", "content": cleaned})
+    with st.chat_message("user"):
+        st.markdown(cleaned)
 
-    with st.spinner("Processing your request..."):
-        result = run_assistant(cleaned)
+    with st.chat_message("assistant"):
+        assistant_placeholder = st.empty()
+        with assistant_placeholder.container():
+            with st.spinner("Routing and retrieving..."):
+                result = run_assistant(cleaned)
 
-    st.session_state.messages.append(
-        {
+        assistant_msg = {
             "role": "assistant",
             "content": result.get("final_answer", ""),
             "intent": result.get("intent", "general"),
@@ -579,48 +830,105 @@ def _handle_prompt(prompt: str) -> None:
             "action_type": result.get("action_type"),
             "agent_trace": result.get("agent_trace", []),
         }
-    )
+
+        assistant_placeholder.empty()
+        with assistant_placeholder.container():
+            st.markdown(assistant_msg["content"])
+            _render_assistant_extras(assistant_msg, t)
+
+    st.session_state.messages.append(assistant_msg)
+    _save_active_conversation()
 
 
 _init_session()
 groq_configured = bool(get_groq_api_key())
 
 # ---------------------------------------------------------------------------
+# Fixed Top-Right Dark Mode Toggle
+# ---------------------------------------------------------------------------
+dark_mode = st.toggle(
+    "Dark mode",
+    value=st.session_state.dark_mode,
+    key="dark_mode_switch",
+)
+st.session_state.dark_mode = dark_mode
+theme_colors = _apply_theme("dark" if dark_mode else "light")
+
+status_label = "Live AI Connected" if groq_configured else "Offline Demo Mode"
+status_cls = "po-pill-green" if groq_configured else "po-pill-amber"
+
+def _render_history_list(key_prefix: str) -> None:
+    """Render saved conversations with open/delete actions."""
+    if not st.session_state.conversations:
+        st.caption("No saved conversations yet.")
+        return
+
+    for conv in st.session_state.conversations:
+        cid = str(conv.get("id", ""))
+        title = str(conv.get("title", "Conversation"))
+        updated_at = str(conv.get("updated_at", ""))
+        is_active = cid == st.session_state.active_chat_id
+        label = f"Active: {title}" if is_active else title
+
+        c_open, c_del = st.columns([5, 1], vertical_alignment="center")
+        with c_open:
+            if st.button(
+                label,
+                key=f"{key_prefix}_open_{cid}",
+                use_container_width=True,
+                help=updated_at,
+            ):
+                _open_conversation(cid)
+                st.rerun()
+        with c_del:
+            if st.button(
+                "×",
+                key=f"{key_prefix}_del_{cid}",
+                use_container_width=True,
+                help="Delete chat",
+            ):
+                _delete_conversation(cid)
+                st.rerun()
+        if updated_at:
+            st.caption(updated_at)
+
+    if st.button("Clear history", key=f"{key_prefix}_clear_all", use_container_width=True):
+        st.session_state.conversations = []
+        _save_conversations([])
+        _start_new_chat()
+        st.rerun()
+
+
+# ---------------------------------------------------------------------------
 # Minimal Sidebar
 # ---------------------------------------------------------------------------
 with st.sidebar:
-    st.markdown("### 🧭 Policy Ops")
+    st.markdown("### Policy Ops")
     st.caption("Policy Operations Assistant")
 
-    dark_mode = st.toggle("Dark mode", value=st.session_state.dark_mode, key="dark_mode_toggle")
-    st.session_state.dark_mode = dark_mode
+    if st.button("New chat", key="new_chat_btn", use_container_width=True):
+        _start_new_chat()
+        st.rerun()
 
-    status_label = "Live AI Connected" if groq_configured else "Offline Demo Mode"
-    status_cls = "po-pill-green" if groq_configured else "po-pill-amber"
+    st.markdown('<div class="po-sidebar-label">History</div>', unsafe_allow_html=True)
+    _render_history_list("sb")
 
-    theme_colors = _apply_theme("dark" if dark_mode else "light")
-    _render_html(
-        f'<div style="margin:0.35rem 0 0.75rem 0;"><span class="po-pill {status_cls}">● {status_label}</span></div>'
-    )
-
+    _render_html('<hr class="po-divider">')
     st.markdown('<div class="po-sidebar-label">Quick Prompts</div>', unsafe_allow_html=True)
     for idx, sample in enumerate(SAMPLE_PROMPTS):
         if st.button(sample["label"], key=f"sidebar_sample_{idx}", use_container_width=True):
             st.session_state.pending_prompt = sample["prompt"]
 
-    _render_html('<hr class="po-divider">')
-    if st.button("New chat", key="clear_chat", use_container_width=True):
-        st.session_state.messages = []
-        st.session_state.pending_prompt = None
-        st.rerun()
-
 # ---------------------------------------------------------------------------
 # Main Area
 # ---------------------------------------------------------------------------
 _render_html(
-    """
+    f"""
     <div class="po-header">
-        <h1 class="po-title">Policy Operations Assistant</h1>
+        <div class="po-badge-row" style="justify-content: space-between; align-items: center;">
+            <h1 class="po-title">Policy Operations Assistant</h1>
+            <span class="po-pill {status_cls}">● {status_label}</span>
+        </div>
         <p class="po-subtitle">
             Get complete answers on refund policies, library rules, college notices, working-day deadlines, and support tickets.
         </p>
@@ -628,47 +936,57 @@ _render_html(
     """
 )
 
-if st.session_state.pending_prompt:
-    queued = st.session_state.pending_prompt
-    st.session_state.pending_prompt = None
-    _handle_prompt(queued)
-    st.rerun()
+history_count = len(st.session_state.conversations)
+bar_left, bar_right = st.columns([1.6, 5], vertical_alignment="center")
+with bar_left:
+    with st.popover(f"History ({history_count})"):
+        if st.button("New chat", key="pop_new_chat", use_container_width=True):
+            _start_new_chat()
+            st.rerun()
+        _render_html('<hr class="po-divider">')
+        _render_history_list("pop")
 
-if not st.session_state.messages:
-    _render_html(
-        """
-        <div class="po-empty">
-            <h4>How can I help you today?</h4>
-            <p>Select a common task below or type your question in the message bar.</p>
-        </div>
-        """
-    )
-    col1, col2 = st.columns(2)
-    for idx, sample in enumerate(SAMPLE_PROMPTS[:4]):
-        target_col = col1 if idx % 2 == 0 else col2
-        with target_col:
-            if st.button(
-                sample["label"],
-                key=f"hero_sample_{idx}",
-                use_container_width=True,
-            ):
-                st.session_state.pending_prompt = sample["prompt"]
-                st.rerun()
+queued_prompt = st.session_state.pending_prompt
+st.session_state.pending_prompt = None
 
-for msg in st.session_state.messages:
-    with st.chat_message(msg["role"]):
-        st.markdown(msg["content"])
-        if msg["role"] == "assistant":
-            if msg.get("policy_result"):
-                _render_policy_card(msg["policy_result"])
-            elif msg.get("action_type") == "ticket_draft" and msg.get("action_result"):
-                _render_ticket_card(msg["action_result"], theme_colors)
-            elif msg.get("action_type") == "timeline_calc" and msg.get("action_result"):
-                _render_timeline_card(msg["action_result"])
+empty_placeholder = st.empty()
+history_container = st.container()
+live_turn_container = st.container()
 
-            _render_execution_trace(msg.get("agent_trace") or [], theme_colors)
+if not st.session_state.messages and not queued_prompt:
+    with empty_placeholder.container():
+        _render_html(
+            """
+            <div class="po-empty">
+                <h4>How can I help you today?</h4>
+                <p>Select a common task below or type your question in the message bar.</p>
+            </div>
+            """
+        )
+        col1, col2 = st.columns(2)
+        for idx, sample in enumerate(SAMPLE_PROMPTS[:4]):
+            target_col = col1 if idx % 2 == 0 else col2
+            with target_col:
+                if st.button(
+                    sample["label"],
+                    key=f"hero_sample_{idx}",
+                    use_container_width=True,
+                ):
+                    st.session_state.pending_prompt = sample["prompt"]
+                    st.rerun()
+
+with history_container:
+    for msg in st.session_state.messages:
+        with st.chat_message(msg["role"]):
+            st.markdown(msg["content"])
+            if msg["role"] == "assistant":
+                _render_assistant_extras(msg, theme_colors)
 
 user_prompt = st.chat_input("Ask about refund policies, library rules, college notices, tickets, or working days…")
-if user_prompt:
-    _handle_prompt(user_prompt)
+active_prompt = (queued_prompt or user_prompt or "").strip()
+
+if active_prompt:
+    empty_placeholder.empty()
+    with live_turn_container:
+        _stream_turn(active_prompt, theme_colors)
     st.rerun()
